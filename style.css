@@ -1,0 +1,81 @@
+:root {
+  --bg: #f5f5f3; --card: #ffffff; --text: #1a1a1a; --mu: #6b6b68; --line: rgba(0,0,0,.09);
+  --tile: #efeeea; --up: #2f7d1d; --dn: #b42a2a; --chip: #1a1a1a; --onchip: #ffffff; --accent: #185fa5;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111111; --card: #1b1b1b; --text: #ededed; --mu: #9a9a96; --line: rgba(255,255,255,.08);
+    --tile: #232322; --up: #7cc35a; --dn: #f07a7a; --chip: #ededed; --onchip: #111111; --accent: #85b7eb;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text); }
+body {
+  font: 15px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased; -webkit-tap-highlight-color: transparent;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+.hidden { display: none !important; }
+.mu { color: var(--mu); font-size: 13px; }
+.small { font-size: 12px; }
+.center { text-align: center; }
+.b { font-weight: 600; }
+.up { color: var(--up); } .dn { color: var(--dn); }
+button { font: inherit; color: inherit; }
+
+.lock { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
+.lock form { width: 100%; max-width: 340px; text-align: center; }
+.lockicon { color: var(--mu); }
+.lock h1 { font-size: 22px; font-weight: 600; margin: 10px 0 4px; }
+.lock .mu { margin: 0 0 24px; }
+.lock input[type=password] {
+  width: 100%; height: 46px; border-radius: 12px; border: 1px solid var(--line); background: var(--card);
+  color: var(--text); font-size: 17px; text-align: center; padding: 0 12px; outline: none;
+}
+.lock input[type=password]:focus { border-color: var(--accent); }
+.err { color: var(--dn); font-size: 13px; min-height: 18px; margin: 8px 0; }
+.primary {
+  width: 100%; height: 46px; border-radius: 12px; border: 0; background: var(--chip); color: var(--onchip);
+  font-size: 16px; font-weight: 600;
+}
+.primary:disabled { opacity: .6; }
+.lock .small { margin-top: 22px; }
+
+.top { display: flex; justify-content: space-between; align-items: center; padding: 14px 16px 6px; }
+.title { font-size: 20px; font-weight: 600; }
+.icons { display: flex; gap: 6px; }
+.icon { background: transparent; border: 0; color: var(--mu); padding: 6px; border-radius: 8px; }
+.icon.spin svg { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.chips { display: flex; gap: 6px; padding: 4px 16px 10px; overflow-x: auto; scrollbar-width: none; }
+.chips::-webkit-scrollbar { display: none; }
+.chip {
+  flex: none; font-size: 13px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line);
+  background: var(--card); color: var(--text);
+}
+.chip.on { background: var(--chip); color: var(--onchip); border-color: transparent; }
+
+.totals { padding: 4px 16px 14px; }
+.big { font-size: 32px; font-weight: 600; letter-spacing: -.5px; }
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
+.tile { background: var(--tile); border-radius: 10px; padding: 8px 10px; }
+
+#list { background: var(--card); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 11px 16px; border-top: 1px solid var(--line); }
+.row:first-child { border-top: 0; }
+.row:active { background: var(--tile); }
+.row .l { min-width: 0; flex: 1; }
+.row .n { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .r { text-align: right; flex: none; }
+.row .s { font-size: 12px; }
+#status { padding: 12px 16px 20px; margin: 0; }
+
+#detail { padding: 14px 16px 30px; }
+.back { background: transparent; border: 0; color: var(--accent); font-size: 16px; padding: 4px 0; }
+#detail h2 { font-size: 22px; font-weight: 600; margin: 14px 0 2px; }
+#detail .sub { margin: 0 0 16px; }
+.kv { display: flex; justify-content: space-between; padding: 10px 0; border-top: 1px solid var(--line); }
+.kv span:last-child { font-weight: 600; text-align: right; }
+.note { margin-top: 14px; }
