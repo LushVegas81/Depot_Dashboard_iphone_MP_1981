@@ -24,6 +24,11 @@ let alarmNote = "";    // Hinweis, wenn die Alarme nicht geladen oder gespeicher
 let alarmReady = false;
 let alarmBusy = false;
 let alarmDraft = "";
+let cloud = null;      // { on, run, key, devices }: Prüfung durch Cloudflare, vom Worker gemeldet
+let pushNote = "";
+let pushBusy = false;
+let pushSynced = false;
+let pushOn = false;    // dieses iPhone ist für Mitteilungen angemeldet
 
 // ---------- Format ----------
 const fEur = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" });
@@ -77,8 +82,9 @@ async function encrypt(key, data) {
 }
 
 // ---------- Kursalarme ----------
-// Der Worker hält je einen verschlüsselten Block vom Mac und vom iPhone. Diese Seite schreibt nur den Block „iphone“,
-// der Mac führt beide zusammen, prüft die Kurse und schickt die Nachrichten. Je Alarm gilt der jüngere Zeitstempel.
+// Der Worker hält je einen verschlüsselten Block vom Mac und vom iPhone. Diese Seite schreibt nur den Block „iphone“.
+// Je Alarm gilt der jüngere Zeitstempel. Ist am Mac der Push eingeschaltet (cloud.on), prüft der Worker die Kurse selbst
+// und bekommt dafür ISIN, Name, Richtung und Zielkurs der aktiven Alarme lesbar dazu. Sonst prüft der Mac.
 const YEAR_MS = 365 * 86400000;
 
 async function workerCall(body) {
@@ -90,8 +96,33 @@ async function workerCall(body) {
   if (r.status === 501) throw new Error("Im Cloudflare Worker fehlt der Speicher ALARME.");
   if (!r.ok) throw new Error("Der Worker meldet HTTP " + r.status + ".");
   const j = await r.json();
-  if (!j.alarms) throw new Error("Kursalarme brauchen den neuen Worker-Code (siehe Anleitung).");
-  return j.alarms;
+  if (!j.alarms && !j.push) throw new Error("Kursalarme brauchen den neuen Worker-Code (siehe Anleitung).");
+  return j;
+}
+
+// Was Cloudflare schon gemeldet hat, gilt als ausgelöst, auch wenn der Mac es noch nicht übernommen hat
+function applyFired(list, fired) {
+  return list.map(a => {
+    const f = fired[a.id];
+    if (!f || a.deleted || a.triggeredAt || f.u < a.updated) return a;
+    const next = new Date(new Date(a.updated).getTime() + 1).toISOString();
+    return { ...a, triggeredAt: f.at, triggeredPrice: f.p, updated: f.at > next ? f.at : next };
+  });
+}
+
+// Lesbarer Teil für den Worker. Verkaufte Positionen, von Hand gesetzte Kurse und unbekannte Kürzel prüft er nicht.
+const COINS = ["BTC", "ETH", "SOL", "XRP", "ADA", "DOGE", "DOT", "LINK", "LTC", "AVAX", "BNB"];
+function plainAlarms(list) {
+  const held = new Map(S.depots[0] ? S.depots[0].positions.map(p => [p.isin, p]) : []);
+  return {
+    at: new Date().toISOString(),
+    list: list.map(a => {
+      const p = held.get(a.isin);
+      const known = /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(a.isin) || COINS.includes(a.isin.toUpperCase());
+      if (a.deleted || a.triggeredAt || !p || p.src === "manual" || !known) return { id: a.id, updated: a.updated, off: true };
+      return { id: a.id, updated: a.updated, isin: a.isin, name: a.name, dir: a.dir, target: a.target };
+    }),
+  };
 }
 
 function mergeAlarms(...lists) {
@@ -111,11 +142,12 @@ async function loadAlarms() {
   if (!S.worker || !S.token) { alarmReady = false; alarmNote = "Kursalarme brauchen die Kurs-Weiterleitung."; return; }
   const key = KEY, salt = SALT;
   try {
-    const slots = await workerCall({ op: "alarms-get" });
+    const reply = await workerCall({ op: "alarms-get" }), slots = reply.alarms;
     const open = async env => env && env.salt === salt ? (await decrypt(key, env)).alarms || [] : [];
     const mac = await open(slots.mac), phone = await open(slots.iphone);
     if (!S || KEY !== key || alarmBusy) return;
-    alarms = mergeAlarms(mac, phone, alarms);
+    cloud = reply.cloud || null;
+    alarms = applyFired(mergeAlarms(mac, phone, alarms), reply.fired || {});
     alarmReady = true; alarmNote = "";
   } catch (e) { alarmReady = alarmReady && alarms.length > 0; alarmNote = e.message || "Kursalarme nicht erreichbar."; }
 }
@@ -126,7 +158,9 @@ async function saveAlarms(next) {
   const before = alarms, key = KEY;
   alarmBusy = true;
   try {
-    await workerCall({ op: "alarms-put", slot: "iphone", data: await encrypt(key, { kind: "alarms", alarms: next }) });
+    const body = { op: "alarms-put", slot: "iphone", data: await encrypt(key, { kind: "alarms", alarms: next }) };
+    if (cloud && cloud.on) body.plain = plainAlarms(next);
+    await workerCall(body);
     if (KEY === key) { alarms = next; alarmNote = ""; }
     return true;
   } catch (e) {
@@ -183,7 +217,8 @@ function alarmSection(x) {
     const hint = el("p", { class: "mu small" });
     const explain = () => {
       const t = parseNum(alarmDraft);
-      hint.textContent = t == null ? "Nachricht, sobald der Kurs das Ziel erreicht. Der Mac prüft alle fünf Minuten, solange er an ist."
+      hint.textContent = t == null ? "Nachricht, sobald der Kurs das Ziel erreicht. " + (cloud && cloud.on && x.p.src !== "manual"
+        ? "Cloudflare prüft alle fünf Minuten, auch ohne Mac." : "Der Mac prüft alle fünf Minuten, solange er an ist.")
         : "Meldet, wenn der Kurs auf " + alarmEur(t) + (t > x.price ? " steigt" : " fällt") + " (" + pct(t / x.price - 1) + ").";
     };
     input.addEventListener("input", () => { alarmDraft = input.value; alarmNote = ""; explain(); });
@@ -193,6 +228,84 @@ function alarmSection(x) {
   }
   if (alarmNote) box.append(el("p", { class: "err" }, alarmNote));
   return box;
+}
+
+// ---------- Mitteilungen ----------
+const keyBytes = t => b64(t.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(t.length / 4) * 4, "="));
+const pushable = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+
+async function currentSub() {
+  const reg = await navigator.serviceWorker.getRegistration();
+  return reg ? reg.pushManager.getSubscription() : null;
+}
+
+// Nach dem Entsperren: Anmeldung beim Worker auffrischen. Passt sie nicht mehr zum Push-Schlüssel, neu einschalten lassen.
+async function syncPush() {
+  if (!cloud || !cloud.on || !cloud.key || !pushable() || pushBusy) return;
+  pushBusy = true;
+  try {
+    const sub = await currentSub();
+    pushOn = false;
+    if (sub && Notification.permission === "granted") {
+      const used = sub.options && sub.options.applicationServerKey;
+      if (used && toB64(used) !== toB64(keyBytes(cloud.key))) await sub.unsubscribe();
+      else { await workerCall({ op: "push-subscribe", sub: sub.toJSON() }); pushOn = true; }
+    }
+    pushSynced = true; pushNote = "";
+  } catch (e) { pushNote = "Mitteilungen nicht abgeglichen: " + (e.message || "keine Verbindung"); }
+  finally { pushBusy = false; if (S) renderPush(); }
+}
+
+async function enablePush() {
+  if (pushBusy) return;
+  pushBusy = true; pushNote = "";
+  try {
+    // zuerst fragen: iOS zeigt die Frage nur als direkte Folge des Tippens
+    if (await Notification.requestPermission() !== "granted") throw new Error("Nicht erlaubt. Ändern unter iOS-Einstellungen › Mitteilungen › Depot.");
+    await navigator.serviceWorker.register("sw.js");
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(cloud.key) });
+    await workerCall({ op: "push-subscribe", sub: sub.toJSON() });
+    pushOn = true;
+    pushNote = "Eingeschaltet. Schick dir am besten gleich einen Test.";
+  } catch (e) { pushNote = e.message || "Einschalten hat nicht geklappt."; }
+  finally { pushBusy = false; if (S) renderPush(); }
+}
+
+async function disablePush() {
+  if (pushBusy) return;
+  pushBusy = true; pushNote = "";
+  try {
+    const sub = await currentSub();
+    if (sub) { await workerCall({ op: "push-unsubscribe", endpoint: sub.endpoint }); await sub.unsubscribe(); }
+    pushOn = false;
+  } catch (e) { pushNote = "Ausschalten hat nicht geklappt: " + (e.message || "keine Verbindung"); }
+  finally { pushBusy = false; if (S) renderPush(); }
+}
+
+async function testPush() {
+  if (pushBusy) return;
+  pushBusy = true; pushNote = "Sende …"; renderPush();
+  try {
+    const r = (await workerCall({ op: "push-send", title: "Kursalarm: Test", text: "So meldet sich ein Kursalarm." })).push;
+    pushNote = r.sent ? "Test gesendet. Er sollte in wenigen Sekunden erscheinen." : "Nicht gesendet: " + r.error;
+  } catch (e) { pushNote = "Nicht gesendet: " + (e.message || "keine Verbindung"); }
+  finally { pushBusy = false; if (S) renderPush(); }
+}
+
+function renderPush() {
+  const box = $("push");
+  if (!cloud || !cloud.on) { box.replaceChildren(); return; }
+  const late = !cloud.run || Date.now() - new Date(cloud.run).getTime() > 90 * 60000;
+  const btn = (t, f, on) => el("button", { class: "chip" + (on ? " on" : ""), on: { click: f } }, t);
+  const lines = [], acts = [];
+  if (!cloud.key) lines.push("Im Cloudflare Worker fehlt der Schlüssel PUSH_KEY (siehe Anleitung).");
+  else if (!pushable()) lines.push("Mitteilungen gehen nur in der App auf dem Home-Bildschirm, ab iOS 16.4.");
+  else if (pushOn) { lines.push("An auf diesem iPhone."); acts.push(btn("Test senden", testPush), btn("Ausschalten", disablePush)); }
+  else { lines.push("Aus auf diesem iPhone."); acts.push(btn("Mitteilungen einschalten", enablePush, true)); }
+  lines.push(late ? "Cloudflare hat noch nicht oder länger nicht geprüft. Läuft der Zeitplan (Cron Trigger)?" : "Letztes Lebenszeichen der Prüfung: " + dt(cloud.run) + " Uhr.");
+  box.replaceChildren(el("h3", null, "Kursalarme als Mitteilung"), el("p", { class: "mu" }, lines.join(" ")),
+    acts.length ? el("div", { class: "acts" }, ...acts) : "", pushNote ? el("p", { class: "mu", role: "status" }, pushNote) : "");
 }
 
 // ---------- Entsperren und Sperren ----------
@@ -229,8 +342,8 @@ async function unlock(ev) {
 function lock() {
   timers.forEach(clearInterval); timers = [];
   S = null; KEY = null; SALT = ""; Q = {}; openISIN = "";
-  alarms = []; alarmNote = ""; alarmReady = false; alarmDraft = ""; quoteInfo = { at: null, ok: 0, want: 0, error: "" };
-  $("list").replaceChildren(); $("detail").replaceChildren(); $("depots").replaceChildren();
+  alarms = []; alarmNote = ""; alarmReady = false; alarmDraft = ""; cloud = null; pushNote = ""; pushOn = false; pushSynced = false; quoteInfo = { at: null, ok: 0, want: 0, error: "" };
+  $("list").replaceChildren(); $("push").replaceChildren(); $("detail").replaceChildren(); $("depots").replaceChildren();
   ["tv", "tg", "td", "tc", "tdy", "tr", "status"].forEach(id => $(id).textContent = "");
   $("app").classList.add("hidden"); $("detail").classList.add("hidden");
   $("lock").classList.remove("hidden");
@@ -285,6 +398,7 @@ async function refreshQuotes() {
     quoteInfo.ok = ids.filter(id => Q[id] || Q[id.toUpperCase()]).length;
   }
   await loadAlarms();
+  if (S && !pushSynced) await syncPush();
   btn.classList.remove("spin");
   if (S) { render(); if (!$("detail").classList.contains("hidden") && openISIN) showDetail(openISIN); }
 }
@@ -361,6 +475,7 @@ function render() {
   if (quoteInfo.error) st.push(quoteInfo.error + ", es gelten die Kurse vom Mac");
   st.push("Bestand vom " + dt(S.generated));
   $("status").textContent = st.join(" · ");
+  renderPush();
 }
 
 let openISIN = "";
