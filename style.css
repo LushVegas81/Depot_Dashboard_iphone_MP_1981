@@ -93,3 +93,8 @@ button { font: inherit; color: inherit; }
 }
 .newalarm input:focus { border-color: var(--accent); }
 .newalarm button { height: 44px; padding: 0 16px; font-size: 15px; }
+
+.push:not(:empty) { padding: 14px 16px 2px; }
+.push h3 { font-size: 15px; font-weight: 600; margin: 0 0 4px; }
+.push p { margin: 0 0 8px; }
+.push .acts { display: flex; gap: 8px; margin-bottom: 8px; }
