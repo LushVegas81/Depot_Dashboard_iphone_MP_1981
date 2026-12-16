@@ -213,12 +213,13 @@ function render() {
   $("list").replaceChildren(...list.map(x => el("div", { class: "row", on: { click: () => showDetail(x.p.isin) } },
     el("div", { class: "l" },
       el("div", { class: "n" }, x.p.name),
-      el("div", { class: "mu" }, fNum.format(x.p.shares) + " Stk. · EK " + eur(x.ek))),
+      el("div", { class: "mu" }, fNum.format(x.p.shares) + " Stk.")),
     el("div", { class: "r" },
       el("div", { class: "b" }, eur(x.value)),
       el("div", { class: "s" },
         el("span", { class: cls(x.gain) }, pct(x.gp)), " · ",
-        x.dp != null ? el("span", { class: cls(x.dp) }, pct(x.dp) + " heute") : el("span", { class: "mu" }, "Kurs vom Mac"))))));
+        x.dp != null ? el("span", { class: cls(x.dp) }, pct(x.dp) + " heute") : el("span", { class: "mu" }, "Kurs vom Mac"))),
+    el("div", { class: "mu k" }, "EK " + eur(x.ek) + " · Kurs " + eur(x.price)))));
 
   const st = [];
   if (quoteInfo.at) st.push("Kurse live · " + quoteInfo.at.toLocaleTimeString("de-DE") + (quoteInfo.ok < quoteInfo.want ? " · " + quoteInfo.ok + " von " + quoteInfo.want : ""));
