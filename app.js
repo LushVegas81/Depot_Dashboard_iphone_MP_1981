@@ -19,6 +19,11 @@ let sort = "Wert";
 let lastActive = Date.now();
 let hiddenAt = 0;
 let timers = [];
+let alarms = [];       // Kursalarme, zusammengeführt aus den Blöcken von Mac und iPhone
+let alarmNote = "";    // Hinweis, wenn die Alarme nicht geladen oder gespeichert werden konnten
+let alarmReady = false;
+let alarmBusy = false;
+let alarmDraft = "";
 
 // ---------- Format ----------
 const fEur = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" });
@@ -55,12 +60,139 @@ async function fetchEnvelope() {
 async function deriveKey(pass, env) {
   const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pass), "PBKDF2", false, ["deriveKey"]);
   return crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", salt: b64(env.salt), iterations: env.iter },
-    base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+    base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
 }
 
 async function decrypt(key, env) {
   const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64(env.iv) }, key, b64(env.ct));
   return JSON.parse(new TextDecoder().decode(plain));
+}
+
+const toB64 = buf => { let t = ""; for (const b of new Uint8Array(buf)) t += String.fromCharCode(b); return btoa(t); };
+
+async function encrypt(key, data) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(JSON.stringify(data)));
+  return { salt: SALT, iv: toB64(iv), ct: toB64(ct) };
+}
+
+// ---------- Kursalarme ----------
+// Der Worker hält je einen verschlüsselten Block vom Mac und vom iPhone. Diese Seite schreibt nur den Block „iphone“,
+// der Mac führt beide zusammen, prüft die Kurse und schickt die Nachrichten. Je Alarm gilt der jüngere Zeitstempel.
+const YEAR_MS = 365 * 86400000;
+
+async function workerCall(body) {
+  const r = await fetch(S.worker.replace(/\/$/, "") + "/", {
+    method: "POST", cache: "no-store", referrerPolicy: "no-referrer",
+    headers: { "Authorization": "Bearer " + S.token, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (r.status === 501) throw new Error("Im Cloudflare Worker fehlt der Speicher ALARME.");
+  if (!r.ok) throw new Error("Der Worker meldet HTTP " + r.status + ".");
+  const j = await r.json();
+  if (!j.alarms) throw new Error("Kursalarme brauchen den neuen Worker-Code (siehe Anleitung).");
+  return j.alarms;
+}
+
+function mergeAlarms(...lists) {
+  const limit = new Date(Date.now() - YEAR_MS).toISOString();
+  const by = new Map();
+  lists.forEach((list, i) => {
+    for (const a of list) {
+      const old = by.get(a.id);
+      if (old ? a.updated > old.updated : (i === 0 || a.updated > limit)) by.set(a.id, a);
+    }
+  });
+  return [...by.values()];
+}
+
+async function loadAlarms() {
+  if (!S || alarmBusy) return;
+  if (!S.worker || !S.token) { alarmReady = false; alarmNote = "Kursalarme brauchen die Kurs-Weiterleitung."; return; }
+  const key = KEY, salt = SALT;
+  try {
+    const slots = await workerCall({ op: "alarms-get" });
+    const open = async env => env && env.salt === salt ? (await decrypt(key, env)).alarms || [] : [];
+    const mac = await open(slots.mac), phone = await open(slots.iphone);
+    if (!S || KEY !== key || alarmBusy) return;
+    alarms = mergeAlarms(mac, phone, alarms);
+    alarmReady = true; alarmNote = "";
+  } catch (e) { alarmReady = alarmReady && alarms.length > 0; alarmNote = e.message || "Kursalarme nicht erreichbar."; }
+}
+
+// Ändert die Liste und legt sie ab; klappt das nicht, gilt wieder der alte Stand
+async function saveAlarms(next) {
+  if (alarmBusy) return false;
+  const before = alarms, key = KEY;
+  alarmBusy = true;
+  try {
+    await workerCall({ op: "alarms-put", slot: "iphone", data: await encrypt(key, { kind: "alarms", alarms: next }) });
+    if (KEY === key) { alarms = next; alarmNote = ""; }
+    return true;
+  } catch (e) {
+    if (KEY === key) { alarms = before; alarmNote = "Nicht gespeichert: " + (e.message || "keine Verbindung"); }
+    return false;
+  } finally { alarmBusy = false; if (S && openISIN) showDetail(openISIN, true); }
+}
+
+const alarmEur = v => new Intl.NumberFormat("de-DE", { minimumFractionDigits: v < 1 ? 4 : 2, maximumFractionDigits: v < 1 ? 4 : 2 }).format(v) + " €";
+const alarmsFor = isin => alarms.filter(a => a.isin === isin && !a.deleted).sort((a, b) => a.target - b.target);
+const changeAlarm = (id, patch) => {
+  // der Zeitstempel muss jünger sein als der bisherige, auch wenn die Uhren von Mac und iPhone abweichen
+  const next = alarms.map(a => a.id === id ? { ...a, ...patch,
+    updated: new Date(Math.max(Date.now(), new Date(a.updated).getTime() + 1)).toISOString() } : a);
+  return saveAlarms(next);
+};
+
+// "1.234,56", "1234.56" oder "1234" als Zahl; null, wenn es keine ist
+function parseNum(t) {
+  t = t.replace(/[\s€]/g, "");
+  if (t.includes(",")) t = t.replace(/\./g, "").replace(",", ".");
+  else if (/^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, "");
+  const v = /^\d+(\.\d+)?$/.test(t) ? Number(t) : NaN;
+  return v > 0 && isFinite(v) ? v : null;
+}
+
+async function addAlarm(x) {
+  const target = parseNum(alarmDraft);
+  if (target == null) { alarmNote = "Bitte einen Zielkurs in Euro eingeben."; showDetail(x.p.isin, true); return; }
+  const now = new Date().toISOString();
+  const a = {
+    id: [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, "0")).join(""),
+    isin: x.p.isin, name: x.p.name, dir: target > x.price ? "above" : "below", target, created: now, updated: now,
+  };
+  const draft = alarmDraft;
+  alarmDraft = "";
+  if (!await saveAlarms([...alarms, a])) { alarmDraft = draft; if (S && openISIN) showDetail(openISIN, true); }
+}
+
+function alarmSection(x) {
+  const box = el("section", { class: "alarms" }, el("h3", null, "Kursalarme"));
+  for (const a of alarmsFor(x.p.isin)) {
+    const text = (a.dir === "above" ? "steigt auf " : "fällt auf ") + alarmEur(a.target);
+    box.append(el("div", { class: "alarm" },
+      el("div", null, el("div", { class: "b" }, text),
+        el("div", { class: "mu" }, a.triggeredAt ? "ausgelöst " + dt(a.triggeredAt) + (a.triggeredPrice ? " bei " + alarmEur(a.triggeredPrice) : "") : "aktiv")),
+      el("div", { class: "acts" },
+        a.triggeredAt ? el("button", { class: "chip", on: { click: () => changeAlarm(a.id, { triggeredAt: null, triggeredPrice: null, dir: a.target > x.price ? "above" : "below" }) } }, "Neu scharf") : null,
+        el("button", { class: "chip", "aria-label": "Alarm " + text + " löschen", on: { click: () => changeAlarm(a.id, { deleted: true }) } }, "Löschen"))));
+  }
+  if (alarmReady) {
+    const input = el("input", { id: "target", type: "text", inputmode: "decimal", autocomplete: "off", placeholder: "Zielkurs in €", "aria-label": "Zielkurs in Euro" });
+    input.value = alarmDraft;
+    const hint = el("p", { class: "mu small" });
+    const explain = () => {
+      const t = parseNum(alarmDraft);
+      hint.textContent = t == null ? "Nachricht, sobald der Kurs das Ziel erreicht. Der Mac prüft alle fünf Minuten, solange er an ist."
+        : "Meldet, wenn der Kurs auf " + alarmEur(t) + (t > x.price ? " steigt" : " fällt") + " (" + pct(t / x.price - 1) + ").";
+    };
+    input.addEventListener("input", () => { alarmDraft = input.value; alarmNote = ""; explain(); });
+    explain();
+    box.append(el("form", { class: "newalarm", on: { submit: ev => { ev.preventDefault(); input.blur(); addAlarm(x); } } },
+      input, el("button", { type: "submit", class: "chip on" }, "Alarm setzen")), hint);
+  }
+  if (alarmNote) box.append(el("p", { class: "err" }, alarmNote));
+  return box;
 }
 
 // ---------- Entsperren und Sperren ----------
@@ -96,7 +228,8 @@ async function unlock(ev) {
 
 function lock() {
   timers.forEach(clearInterval); timers = [];
-  S = null; KEY = null; SALT = ""; Q = {}; quoteInfo = { at: null, ok: 0, want: 0, error: "" };
+  S = null; KEY = null; SALT = ""; Q = {}; openISIN = "";
+  alarms = []; alarmNote = ""; alarmReady = false; alarmDraft = ""; quoteInfo = { at: null, ok: 0, want: 0, error: "" };
   $("list").replaceChildren(); $("detail").replaceChildren(); $("depots").replaceChildren();
   ["tv", "tg", "td", "tc", "tdy", "tr", "status"].forEach(id => $(id).textContent = "");
   $("app").classList.add("hidden"); $("detail").classList.add("hidden");
@@ -151,6 +284,7 @@ async function refreshQuotes() {
     if (failed < res.length) quoteInfo.at = new Date();
     quoteInfo.ok = ids.filter(id => Q[id] || Q[id.toUpperCase()]).length;
   }
+  await loadAlarms();
   btn.classList.remove("spin");
   if (S) { render(); if (!$("detail").classList.contains("hidden") && openISIN) showDetail(openISIN); }
 }
@@ -213,7 +347,8 @@ function render() {
   $("list").replaceChildren(...list.map(x => el("div", { class: "row", on: { click: () => showDetail(x.p.isin) } },
     el("div", { class: "l" },
       el("div", { class: "n" }, x.p.name),
-      el("div", { class: "mu" }, fNum.format(x.p.shares) + " Stk.")),
+      el("div", { class: "mu" }, fNum.format(x.p.shares) + " Stk.",
+        alarmsFor(x.p.isin).some(a => !a.triggeredAt) ? el("span", { class: "tag" }, "Alarm") : null)),
     el("div", { class: "r" },
       el("div", { class: "b" }, eur(x.value)),
       el("div", { class: "s" },
@@ -229,7 +364,12 @@ function render() {
 }
 
 let openISIN = "";
-function showDetail(isin) {
+// keep: Neuzeichnen ohne Sprung nach oben
+function showDetail(isin, keep) {
+  // beim Tippen nicht neu zeichnen, sonst verschwindet die Tastatur
+  if (isin === openISIN && !keep && document.activeElement && document.activeElement.id === "target") return;
+  if (isin !== openISIN) { alarmDraft = ""; if (alarmReady) alarmNote = ""; }
+  const same = isin === openISIN;
   const { list } = rows();
   const x = list.find(r => r.p.isin === isin);
   if (!x) return;
@@ -251,10 +391,11 @@ function showDetail(isin) {
     kv("Entwicklung %", pct(x.gp), cls(x.gain)),
     kv("Heute", x.day != null ? seur(x.day) + " · " + pct(x.dp) : "–", x.day != null ? cls(x.day) : ""),
     kv("Anteil am Depot", total > 0 ? fPct.format(x.value / total * 100) + " %" : "–"),
+    alarmSection(x),
     el("p", { class: "mu small note" }, "Kursquelle: " + src));
   $("app").classList.add("hidden");
   $("detail").classList.remove("hidden");
-  scrollTo(0, 0);
+  if (!same) scrollTo(0, 0);
 }
 function hideDetail() {
   openISIN = "";
