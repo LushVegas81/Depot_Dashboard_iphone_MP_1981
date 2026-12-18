@@ -70,7 +70,7 @@ button { font: inherit; color: inherit; }
 .row .n { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row .k { flex: 0 0 100%; }
 .row .r { text-align: right; flex: none; }
-.row .s { font-size: 12px; }
+.row .s { font-size: 12px; display: inline-grid; grid-template-columns: auto auto; column-gap: 10px; justify-items: end; }
 #status { padding: 12px 16px 20px; margin: 0; }
 
 #detail { padding: 14px 16px 30px; }
