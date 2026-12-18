@@ -466,8 +466,10 @@ function render() {
     el("div", { class: "r" },
       el("div", { class: "b" }, eur(x.value)),
       el("div", { class: "s" },
-        el("span", { class: cls(x.gain) }, pct(x.gp)), " · ",
-        x.dp != null ? el("span", { class: cls(x.dp) }, pct(x.dp) + " heute") : el("span", { class: "mu" }, "Kurs vom Mac"))),
+        el("span", { class: cls(x.gain) }, pct(x.gp)),
+        x.dp != null ? el("span", { class: cls(x.dp) }, pct(x.dp) + " heute") : el("span", { class: "mu" }, "Kurs vom Mac"),
+        el("span", { class: cls(x.gain) }, seur(x.gain)),
+        x.day != null ? el("span", { class: cls(x.day) }, seur(x.day)) : el("span"))),
     el("div", { class: "mu k" }, "EK " + eur(x.ek) + " · Kurs " + eur(x.price)))));
 
   const st = [];
