@@ -33,10 +33,15 @@ let pushOn = false;    // dieses iPhone ist für Mitteilungen angemeldet
 // ---------- Format ----------
 const fEur = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" });
 const fNum = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 4 });
+const fCoin = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 8 });
 const fPct = new Intl.NumberFormat("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const eur = v => fEur.format(v);
 const seur = v => (v > 0.004 ? "+" : "") + fEur.format(v);
 const pct = v => (v == null || !isFinite(v)) ? "–" : (v > 0.00004 ? "+" : "") + fPct.format(v * 100) + " %";
+// Coins kosten teils Bruchteile eines Cents, zwei Nachkommastellen zeigten dort 0,00 €
+const price = v => v > 0 && v < 1 ? new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR", minimumFractionDigits: 2, maximumFractionDigits: v < 0.01 ? 8 : 4 }).format(v) : eur(v);
+const share = v => isFinite(v) ? fPct.format(v * 100) + " %" : "–";
+const pieces = p => p.cls === "CRYPTO" ? fCoin.format(p.shares) + " " + p.isin : fNum.format(p.shares) + " Stk.";
 const cls = v => v > 0.004 ? "up" : (v < -0.004 ? "dn" : "");
 const dt = s => {
   const d = new Date(s);
@@ -461,7 +466,7 @@ function render() {
   $("list").replaceChildren(...list.map(x => el("div", { class: "row", on: { click: () => showDetail(x.p.isin) } },
     el("div", { class: "l" },
       el("div", { class: "n" }, x.p.name),
-      el("div", { class: "mu" }, fNum.format(x.p.shares) + " Stk.",
+      el("div", { class: "mu" }, pieces(x.p),
         alarmsFor(x.p.isin).some(a => !a.triggeredAt) ? el("span", { class: "tag" }, "Alarm") : null)),
     el("div", { class: "r" },
       el("div", { class: "b" }, eur(x.value)),
@@ -470,7 +475,7 @@ function render() {
         x.dp != null ? el("span", { class: cls(x.dp) }, pct(x.dp) + " heute") : el("span", { class: "mu" }, "Kurs vom Mac"),
         el("span", { class: cls(x.gain) }, seur(x.gain)),
         x.day != null ? el("span", { class: cls(x.day) }, seur(x.day)) : el("span"))),
-    el("div", { class: "mu k" }, "EK " + eur(x.ek) + " · Kurs " + eur(x.price)))));
+    el("div", { class: "mu k" }, "EK " + price(x.ek) + " · Kurs " + price(x.price) + " · Anteil " + share(v > 0 ? x.value / v : NaN)))));
 
   const st = [];
   if (quoteInfo.at) st.push("Kurse live · " + quoteInfo.at.toLocaleTimeString("de-DE") + (quoteInfo.ok < quoteInfo.want ? " · " + quoteInfo.ok + " von " + quoteInfo.want : ""));
@@ -499,16 +504,17 @@ function showDetail(isin, keep) {
     el("button", { class: "back", on: { click: hideDetail } }, "‹ Zurück"),
     el("h2", null, x.p.name),
     el("p", { class: "mu sub" }, x.p.isin),
-    kv("Stücke", fNum.format(x.p.shares)),
-    kv("Einstandskurs", eur(x.ek)),
-    kv("Aktueller Kurs", eur(x.price)),
+    kv("Stücke", (x.p.cls === "CRYPTO" ? fCoin : fNum).format(x.p.shares)),
+    kv("Einstandskurs", price(x.ek)),
+    kv("Aktueller Kurs", price(x.price)),
     kv("Einstand", eur(x.p.cost)),
     kv("Aktueller Wert", eur(x.value)),
     kv("Entwicklung absolut", seur(x.gain), cls(x.gain)),
     kv("Entwicklung %", pct(x.gp), cls(x.gain)),
     kv("Heute", x.day != null ? seur(x.day) + " · " + pct(x.dp) : "–", x.day != null ? cls(x.day) : ""),
-    kv("Anteil am Depot", total > 0 ? fPct.format(x.value / total * 100) + " %" : "–"),
-    alarmSection(x),
+    kv(depot === "ALL" ? "Anteil an der Gesamtsumme" : "Anteil am Depot", share(total > 0 ? x.value / total : NaN)),
+    // Kleinere Coins kennt der Worker nicht, ein Alarm würde nie auslösen
+    x.p.cls !== "CRYPTO" || COINS.includes(x.p.isin.toUpperCase()) ? alarmSection(x) : "",
     el("p", { class: "mu small note" }, "Kursquelle: " + src));
   $("app").classList.add("hidden");
   $("detail").classList.remove("hidden");
